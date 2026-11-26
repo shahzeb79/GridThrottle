@@ -517,7 +517,7 @@ func clamp(val, min, max float64) float64 {
 }
 
 func main() {
-	token := "dd8a8743-bf65-4ac2-a44f-a391646e27b5"
+	token := os.Getenv("ENTSOE_API_TOKEN")
 	if token == "" {
 		log.Fatal("ENTSOE_API_TOKEN environment variable is required")
 	}

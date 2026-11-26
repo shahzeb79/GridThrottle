@@ -1,0 +1,208 @@
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: carbon-backpressure-controller
+  namespace: kube-system
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: carbon-backpressure-workloads
+  namespace: kube-system
+data:
+  workloads.json: |
+    [
+      {
+        "namespace": "ai-workers",
+        "keda": "rag-embedder-scaler",
+        "min_replicas": 1,
+        "max_replicas": 10,
+        "queue": "rabbitmq",
+        "queue_name": "embedding-tasks",
+        "sla_deadline": "30m",
+        "endpoint": "http://rabbitmq.rabbitmq.svc.cluster.local:15672",
+        "username": "guest",
+        "password": "guest"
+      },
+      {
+        "namespace": "ai-workers",
+        "keda": "rag-pipeline",
+        "min_replicas": 1,
+        "max_replicas": 16,
+        "queue": "kafka",
+        "queue_name": "doc-ingestion-topic",
+        "consumer_group": "rag-indexer-group",
+        "sla_deadline": "1h",
+        "endpoint": "http://burrow.kafka.svc.cluster.local:8000",
+        "max_lag_hint": 5000
+      }
+    ]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: carbon-backpressure-node-reader
+rules:
+  - apiGroups: [""]
+    resources: ["nodes"]
+    verbs: ["get", "list"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: carbon-backpressure-node-reader
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: carbon-backpressure-node-reader
+subjects:
+  - kind: ServiceAccount
+    name: carbon-backpressure-controller
+    namespace: kube-system
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: carbon-backpressure-leader-election
+  namespace: kube-system
+rules:
+  - apiGroups: ["coordination.k8s.io"]
+    resources: ["leases"]
+    resourceNames: ["carbon-backpressure-controller"]
+    verbs: ["get", "update", "patch"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: carbon-backpressure-leader-election
+  namespace: kube-system
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: carbon-backpressure-leader-election
+subjects:
+  - kind: ServiceAccount
+    name: carbon-backpressure-controller
+    namespace: kube-system
+---
+apiVersion: coordination.k8s.io/v1
+kind: Lease
+metadata:
+  name: carbon-backpressure-controller
+  namespace: kube-system
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: carbon-backpressure-scaledobjects
+  namespace: ai-workers
+rules:
+  - apiGroups: ["keda.sh"]
+    resources: ["scaledobjects"]
+    resourceNames: ["rag-embedder-scaler", "rag-pipeline"]
+    verbs: ["get", "patch"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: carbon-backpressure-scaledobjects
+  namespace: ai-workers
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: carbon-backpressure-scaledobjects
+subjects:
+  - kind: ServiceAccount
+    name: carbon-backpressure-controller
+    namespace: kube-system
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: carbon-backpressure-controller
+  namespace: kube-system
+spec:
+  replicas: 2
+  selector:
+    matchLabels:
+      app: carbon-backpressure-controller
+  template:
+    metadata:
+      labels:
+        app: carbon-backpressure-controller
+      annotations:
+        prometheus.io/scrape: "true"
+        prometheus.io/path: /metrics
+        prometheus.io/port: "8080"
+    spec:
+      serviceAccountName: carbon-backpressure-controller
+      terminationGracePeriodSeconds: 35
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65532
+        runAsGroup: 65532
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: controller
+          image: carbon-backpressure-controller:latest
+          imagePullPolicy: IfNotPresent
+          env:
+            - name: WORKLOADS_CONFIG
+              value: /etc/carbon-backpressure/workloads.json
+            - name: POD_NAME
+              valueFrom:
+                fieldRef:
+                  fieldPath: metadata.name
+            - name: POD_NAMESPACE
+              valueFrom:
+                fieldRef:
+                  fieldPath: metadata.namespace
+            - name: METRICS_ADDR
+              value: ":8080"
+          ports:
+            - name: metrics
+              containerPort: 8080
+          volumeMounts:
+            - name: workload-config
+              mountPath: /etc/carbon-backpressure
+              readOnly: true
+          readinessProbe:
+            httpGet:
+              path: /readyz
+              port: metrics
+            periodSeconds: 5
+          livenessProbe:
+            httpGet:
+              path: /healthz
+              port: metrics
+            periodSeconds: 10
+          resources:
+            requests:
+              cpu: 50m
+              memory: 64Mi
+            limits:
+              cpu: 500m
+              memory: 256Mi
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+      volumes:
+        - name: workload-config
+          configMap:
+            name: carbon-backpressure-workloads
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: carbon-backpressure-controller
+  namespace: kube-system
+spec:
+  selector:
+    app: carbon-backpressure-controller
+  ports:
+    - name: metrics
+      port: 8080
+      targetPort: metrics

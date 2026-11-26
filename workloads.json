@@ -1,0 +1,26 @@
+[
+  {
+    "namespace": "ai-workers",
+    "keda": "rag-embedder-scaler",
+    "min_replicas": 1,
+    "max_replicas": 10,
+    "queue": "rabbitmq",
+    "queue_name": "embedding-tasks",
+    "sla_deadline": "30m",
+    "endpoint": "http://localhost:15672",
+    "username": "guest",
+    "password": "guest"
+  },
+  {
+    "namespace": "ai-workers",
+    "keda": "rag-pipeline",
+    "min_replicas": 1,
+    "max_replicas": 16,
+    "queue": "kafka",
+    "queue_name": "doc-ingestion-topic",
+    "consumer_group": "rag-indexer-group",
+    "sla_deadline": "1h",
+    "endpoint": "http://burrow.kafka.svc.cluster.local:8000",
+    "max_lag_hint": 5000
+  }
+]
